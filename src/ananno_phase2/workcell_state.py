@@ -8,7 +8,7 @@ from datetime import datetime
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import numpy as np
-from .robot_profiles import profile_config,profiles,add_virtual_tool,identify_robot,resource_reference
+from .robot_profiles import profile_config,profiles,add_virtual_tool,identify_robot,resource_reference,resolve_scene_resource
 
 
 def rotation_z(angle):
@@ -69,7 +69,7 @@ class WorkcellState:
         sample=np.asarray(cfg.get('workcell_editor',{}).get('sample_box_m',[.3,.2,.2]))*1000
         self=cls.create(project_dir,dimensions,sample)
         self.config=copy.deepcopy(cfg)
-        for key in ('urdf','srdf'):self.config[key]=str((path.parent/cfg[key]).resolve())
+        for key in ('urdf','srdf'):self.config[key]=str(resolve_scene_resource(path,cfg[key],self.root))
         self.config.setdefault('robot_id',identify_robot(self.config['urdf']))
         if cfg.get('pallet_frame_convention','input_length_width')!='long_side_x':
             raise ValueError('请使用长边X坐标的工位配置；旧场景可在命令行继续使用。')

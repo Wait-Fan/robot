@@ -8,6 +8,21 @@ import numpy as np
 FANUC='fanuc_r2000ic210l'
 
 
+def resolve_scene_resource(scene,reference,project_dir=None):
+    """Resolve relocatable model references without rewriting historical scene bytes."""
+    scene=Path(scene).resolve();reference=Path(reference)
+    direct=(scene.parent/reference).resolve()
+    if direct.is_file():return direct
+    if not reference.is_absolute() and 'robot_models' in reference.parts:
+        tail=reference.parts[reference.parts.index('robot_models'):]
+        if '..' not in tail:
+            roots=([Path(project_dir).resolve()] if project_dir is not None else [])+list(scene.parents)
+            for root in dict.fromkeys(roots):
+                candidate=root.joinpath(*tail).resolve()
+                if candidate.is_file():return candidate
+    raise FileNotFoundError(2,'Robot model resource not found',str(direct))
+
+
 def resource_reference(resource,directory):
     resource=Path(resource).resolve();directory=Path(directory).resolve()
     try:return os.path.relpath(resource,directory).replace('\\','/')

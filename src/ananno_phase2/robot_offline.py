@@ -10,7 +10,7 @@ import numpy as np
 from .ec66_model import EC66Model, pose_matrix, _rotvec
 from .robot_rrt import rrt_connect
 from .robot_approach import OpenDirectionModel
-from .robot_profiles import identify_robot
+from .robot_profiles import identify_robot,resolve_scene_resource
 from .robot_validation_settings import planning_options
 from .robot_grasp import placement_grasp,verifier_grasp_config
 from .robot_motion import motion_options,preplace_pose
@@ -25,7 +25,7 @@ class OfflineRobotVerifier:
         self.path=Path(scene_path).resolve()
         self.config=json.loads(self.path.read_text(encoding='utf-8-sig'))
         c=self.config;settings=planning_options(c);motion_options(c)
-        def file(key):return (self.path.parent/c[key]).resolve()
+        def file(key):return resolve_scene_resource(self.path,c[key])
         actual_robot=identify_robot(file('urdf'))
         if c.get('robot_id',actual_robot)!=actual_robot:raise ValueError('机械臂型号与URDF模型不一致')
         c.setdefault('robot_id',actual_robot)

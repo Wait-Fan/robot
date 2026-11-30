@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 from .robot_runtime import prepare_robot_runtime
-from .robot_profiles import resource_reference
+from .robot_profiles import resource_reference,resolve_scene_resource
 
 
 def create_scene_verifier(project_dir,scene_path,pallet,output_dir,expected_sha256=None):
@@ -19,7 +19,7 @@ def create_scene_verifier(project_dir,scene_path,pallet,output_dir,expected_sha2
             np.array([normalized.length,normalized.width,normalized.max_height])*scale,rtol=0,atol=1e-8):
         raise ValueError('工位中的托盘尺寸与本次装箱不一致，请打开“工位布局”更新并应用。')
     directory=Path(output_dir).resolve();directory.mkdir(parents=True,exist_ok=True)
-    for key in ('urdf','srdf'):config[key]=resource_reference((source.parent/config[key]).resolve(),directory)
+    for key in ('urdf','srdf'):config[key]=resource_reference(resolve_scene_resource(source,config[key],project_dir),directory)
     snapshot=directory/'robot_scene_snapshot.json';serialized=json.dumps(config,ensure_ascii=False,indent=2)
     if snapshot.exists() and snapshot.read_text(encoding='utf-8')!=serialized:
         snapshot=directory/f'robot_scene_snapshot_{digest[:12]}.json'
