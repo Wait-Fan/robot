@@ -12,7 +12,7 @@ from pathlib import Path
 from .io import (PAPER_DATASET_COLUMNS, read_boxes_csv, read_order_dataset,
                  read_packing_json, write_packing_plan_json, write_placements_csv)
 from .models import Pallet
-from .run_control import monitored_job
+from .run_control import monitored_job,PackingTimedOut
 from .packer import FixedSequencePacker, PackingCancelled, check_cancelled
 
 
@@ -171,7 +171,7 @@ def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_heigh
             verifier,scene_snapshot,scene_digest=create_scene_verifier(Path(__file__).resolve().parents[2],
                 robot_scene_path,Pallet(*dims),output_dir,robot_scene_sha256)
             if log:log('已启用当前工位的'+verifier.config.get('robot_name','EC66')+'完整离线检查：IK、机器人/夹具/携箱碰撞、抓取放置与撤离路径。')
-        packer=RobotTwoPhasePacker(pallet,paper_config,approach_config,robot_verifier=verifier,seal_verified_pallets=robot_seal_verified_pallets)
+        packer=RobotTwoPhasePacker(pallet,paper_config,approach_config,robot_verifier=verifier,seal_verified_pallets=robot_seal_verified_pallets,progressive=verifier is not None)
         try:result=packer.pack(boxes,progress=progress,cancelled=cancelled,log=log)
         except InterruptedError:
             check_cancelled(cancelled);raise
@@ -184,7 +184,16 @@ def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_heigh
     else:
         result = FixedSequencePacker(pallet, support).pack(boxes, progress=progress, cancelled=cancelled)
     algorithm_seconds = time.perf_counter() - algorithm_started
-    check_cancelled(cancelled)
+    completion_status=getattr(packer,'completion_status','completed') if algorithm=='robot2025' else 'completed'
+    export_cancelled=None if completion_status in ('partial','timed_out','cancelled') else cancelled
+    try:check_cancelled(export_cancelled)
+    except (PackingTimedOut,PackingCancelled) as exc:
+        if algorithm!='robot2025' or verifier is None:raise
+        completion_status='timed_out' if isinstance(exc,PackingTimedOut) else 'cancelled'
+        export_cancelled=None
+    # Once native planning returned, publishing its verified subset must finish
+    # even if the computation deadline/cancel arrives while writing artifacts.
+    if algorithm=='robot2025' and verifier is not None:export_cancelled=None
     if log:
         log(f"算法计算时间：{algorithm_seconds:.3f} 秒，正在保存 JSON、CSV 和三维图。")
     paths = build_output_paths(output_dir, order_id)
@@ -196,6 +205,7 @@ def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_heigh
         if algorithm=="robot2025":
             from .robot_pipeline import annotate_robot_document
             annotate_robot_document(doc,packer)
+            doc.update(completion_status=completion_status,packing_completed=completion_status=='completed' and not result.unplaced)
         elif algorithm=="paper":
             from .paper_pipeline import annotate_document
             annotate_document(doc,packer.diagnostics)
@@ -211,12 +221,12 @@ def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_heigh
         staged["json"].write_text(json.dumps(doc,ensure_ascii=False,indent=2),encoding="utf-8")
         write_placements_csv(staged["csv"], result,public_coordinates=True)
         from .native_scene import save_overview
-        save_overview(doc, staged["png"], cancelled=cancelled)
-        check_cancelled(cancelled)
-        _publish_outputs(staged, paths, cancelled)
+        save_overview(doc, staged["png"], cancelled=export_cancelled)
+        check_cancelled(export_cancelled)
+        _publish_outputs(staged, paths, export_cancelled)
     return {**doc["summary"], "paths": paths, "document": doc,
             "algorithm_seconds": algorithm_seconds,
-            "elapsed_seconds": time.perf_counter() - started}
+            "elapsed_seconds": time.perf_counter() - started,"completion_status":completion_status}
 
 
 def load_result(path: str | Path) -> dict:

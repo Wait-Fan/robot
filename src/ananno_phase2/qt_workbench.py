@@ -245,6 +245,8 @@ class PackingWorkbench(W.QMainWindow):
         items.addWidget(self.computation_time)
         self.latest_result_button=button('查看本次结果',self.show_latest_result,'primaryButton')
         self.latest_result_button.hide();items.addWidget(self.latest_result_button)
+        self.failure_layout_button=button('查看失败垛型',self.show_failure_layout,'secondaryButton')
+        self.failure_layout_button.hide();items.addWidget(self.failure_layout_button)
         layout.addWidget(box)
         box,items=panel("❷ 筛选托盘")
         self.input_summary=label("支持CSV、标准JSON和zhuang接口JSON。",wrap=True,name="muted")
@@ -570,11 +572,12 @@ class PackingWorkbench(W.QMainWindow):
         else:
             try:self.load_result_file(result["paths"]["json"])
             except Exception as exc:self._error(str(exc));return
-        self.progress_bar.setValue(100)
-        self.progress_text.setText(f"完成，总处理时间 {result['elapsed_seconds']:.3f} 秒（含读取和导出）"+
+        status=result.get('completion_status','completed');partial=status!='completed'
+        self.progress_bar.setValue(int(100*result['packed_box_count']/max(1,result['input_box_count'])) if partial else 100)
+        self.progress_text.setText((f"部分结果已输出：已验证 {result['packed_box_count']} 箱，余箱 {result['unplaced_box_count']} 箱；" if partial else '完成，')+f"总处理时间 {result['elapsed_seconds']:.3f} 秒（含读取和导出）"+
             ('\n已保留当前历史画面，可点击“查看本次结果”。' if preserve_view else ''))
-        self._set_status("已完成");self.refresh_history()
-        self._log(f"完成：{result['packed_box_count']} 箱，{result['pallet_count']} 托盘；算法计算时间 {result['algorithm_seconds']:.3f} 秒，总处理时间 {result['elapsed_seconds']:.3f} 秒。")
+        self._set_status({'timed_out':'已超时（部分结果）','cancelled':'已停止（部分结果）','partial':'部分完成'}.get(status,'已完成'));self.refresh_history()
+        self._log(f"{'部分完成' if partial else '完成'}：{result['packed_box_count']} 箱，{result['pallet_count']} 托盘；余箱 {result['unplaced_box_count']} 箱；算法计算时间 {result['algorithm_seconds']:.3f} 秒，总处理时间 {result['elapsed_seconds']:.3f} 秒。")
 
     @C.pyqtSlot(str)
     def _on_robot_pending(self,message):
@@ -611,6 +614,18 @@ class PackingWorkbench(W.QMainWindow):
 
     def load_result_file(self,path):self.display_document(load_result(path),Path(path))
 
+    def show_failure_layout(self):
+        if self.result_path is None or self.document is None:return
+        records=[r for r in self.document.get('robot_diagnostics',{}).get('failure_layouts',[]) if r.get('file')]
+        if not records:return
+        labels=[f"{i+1}. 来源托盘 {r.get('source_pallet','?')} / 箱 {r.get('box_id','?')} / {r.get('reason','未验证')}" for i,r in enumerate(records)]
+        choice,ok=W.QInputDialog.getItem(self,'查看失败垛型（非执行方案）','选择一次失败记录：',labels,len(labels)-1,False)
+        if not ok:return
+        path=(self.result_path.parent/records[labels.index(choice)]['file']).resolve()
+        if path.parent!=self.result_path.parent.resolve():self._view_error('失败垛型路径无效');return
+        try:self.load_result_file(path)
+        except Exception as exc:self._view_error(str(exc))
+
     def display_document(self,document,path=None):
         from .pallet_coordinates import public_document
         document=public_document(document)
@@ -618,6 +633,7 @@ class PackingWorkbench(W.QMainWindow):
         for dialog in list(self._motion_windows.values()):dialog.close()
         self._motion_windows.clear()
         self.pause_animation();self.document,self.result_path=document,Path(path) if path else None
+        self.failure_layout_button.setVisible(bool(document.get('robot_diagnostics',{}).get('failure_layouts')))
         self.page=0;self._applied_search="";self.search.clear()
         self.pallet_filter.blockSignals(True);self.pallet_filter.clear();self.pallet_filter.addItem("全部托盘")
         self.pallet_filter.addItems([f"托盘 {p['pallet_index']}" for p in document["pallets"]]);self.pallet_filter.blockSignals(False)
@@ -631,8 +647,12 @@ class PackingWorkbench(W.QMainWindow):
         self.audit_box.setPlainText(json.dumps(audit,ensure_ascii=False,indent=2))
         self._result_identity();self.apply_filter();self.tabs.setCurrentIndex(0)
         if not self.running:
-            self._set_status("已加载");self.progress_bar.setValue(100)
-            self.progress_text.setText("已加载已有结果，未重新计算。")
+            diagnostic=document.get('diagnostic_only',False)
+            partial=document.get('completion_status','completed')!='completed'
+            self._set_status('失败垛型诊断' if diagnostic else '已加载部分结果' if partial else '已加载')
+            summary=document['summary']
+            self.progress_bar.setValue(int(100*summary['packed_box_count']/max(1,summary['input_box_count'])) if partial and not diagnostic else 0 if diagnostic else 100)
+            self.progress_text.setText('诊断垛型：红色为失败箱，绿色为已验证前缀，灰色为未验证箱。此图不可作为执行方案。' if diagnostic else '已加载部分结果；余箱及原因见失败列表。' if partial else '已加载已有结果，未重新计算。')
         if self._pending_result_path is not None and path is not None and Path(path).resolve()==self._pending_result_path.resolve():
             self._pending_result_path=None;self.latest_result_button.hide()
         self._log(f"已加载结果：{path or '当前计算结果'}")
@@ -704,7 +724,7 @@ class PackingWorkbench(W.QMainWindow):
         self.pallet_combo.blockSignals(True);self.pallet_combo.setCurrentIndex(self.pallet_combo.findData(index));self.pallet_combo.blockSignals(False)
         pallet=self.current_pallet()
         if changed or pallet is None:
-            self.pause_animation();self.step=len(pallet["packed_items"]) if pallet else 0
+            self.pause_animation();self.step=pallet.get('diagnostic_step',len(pallet["packed_items"])) if pallet else 0
         self.step_slider.blockSignals(True);self.step_slider.setRange(0,len(pallet["packed_items"]) if pallet else 0)
         self.step_slider.setValue(self.step);self.step_slider.blockSignals(False)
         self._enable_animation(pallet is not None)
@@ -755,7 +775,7 @@ class PackingWorkbench(W.QMainWindow):
                 "height":f"{height:g}","weight":f"{weight:.5g}" if weight else "未提供 / 0",
                 "volume":f"{volume:.3g}","remaining":f"{max(0,capacity-volume):.3g}"}
         self.selected_title.setText(f"PALLET-{pallet['pallet_index']:03d}")
-        self.selected_subtitle.setText(f"已装 {len(items)} 箱 | 填充率 {pallet['volume_utilization']:.1%}")
+        self.selected_subtitle.setText(f"{'诊断布局' if pallet.get('diagnostic_only') else '已装'} {len(items)} 箱 | 填充率 {pallet['volume_utilization']:.1%}")
         convention=(self.document or {}).get('coordinate_system',{}).get('pallet_axis_convention')
         note='左上角O：+X沿长边向右，+Y沿短边向下，+Z向上。' if convention=='long_side_x' else '左上角O：+X沿length向右，+Y沿width向下，+Z向上。'
         self.current_info.setText(f"X {dims['length']:g} × Y {dims['width']:g} × Z {dims['height']:g}\n{note}")

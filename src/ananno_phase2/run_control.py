@@ -37,6 +37,7 @@ class JobMonitor(AbstractContextManager):
         self.last_event='读取输入与初始化';self.processed_boxes=0;self.total_boxes=None
         self._lock=threading.RLock();self._stop=threading.Event();self._thread=None;self._file=None
         self._closed=False;self._active=False;self._last_write=0.;self._heartbeat_error=None
+        self.outcome='completed'
 
     def __enter__(self):return self
 
@@ -101,8 +102,8 @@ class JobMonitor(AbstractContextManager):
             self._closed=True
             if not self._active and isinstance(error,(PackingTimedOut,PackingCancelled)):self._activate()
             if self._active:
-                status='completed' if error is None else 'validation_pending' if isinstance(error,RobotPlanningIncomplete) else 'timed_out' if isinstance(error,PackingTimedOut) else 'cancelled' if isinstance(error,PackingCancelled) else 'failed'
-                message={'completed':'任务完成','validation_pending':'机器人局部规划未完成，未判定垛型不可行','timed_out':'任务超时，本次未完成','cancelled':'用户已停止，本次未完成','failed':'任务失败，本次未完成'}[status]
+                status=self.outcome if error is None else 'validation_pending' if isinstance(error,RobotPlanningIncomplete) else 'timed_out' if isinstance(error,PackingTimedOut) else 'cancelled' if isinstance(error,PackingCancelled) else 'failed'
+                message={'completed':'任务完成','partial':'部分结果已输出，仍有未验证余箱','validation_pending':'机器人局部规划未完成，未判定垛型不可行','timed_out':'任务超时，已保留可用部分结果','cancelled':'用户已停止，已保留可用部分结果','failed':'任务失败，本次未完成'}[status]
                 self._line(message+('：'+str(error) if error is not None else ''))
                 self._write_status(status,force=True,error=error);self._file.close()
         if self._thread is not None and self._thread is not threading.current_thread():self._thread.join(timeout=2.)
@@ -120,5 +121,7 @@ def monitored_job(function):
         with JobMonitor(values['output_dir'],max_seconds=values['max_seconds'],request=request,
                         log=values['log'],progress=values['progress'],cancelled=values['cancelled']) as monitor:
             values.update(log=monitor.log,progress=monitor.progress,cancelled=monitor.cancelled)
-            return function(*bound.args,**bound.kwargs)
+            result=function(*bound.args,**bound.kwargs)
+            if isinstance(result,dict):monitor.outcome=result.get('completion_status','completed')
+            return result
     return wrapped

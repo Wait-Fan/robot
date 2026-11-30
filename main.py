@@ -107,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
             outside_side=args.outside_side if args.outside_side!='auto' else reflected_side(outside_side_from_workcell(pallet,verifier.base_pallet if verifier is not None else None,length_scale_to_m=verifier.scale if verifier is not None else 1.0))
             if verifier is not None and outside_side is None:raise ValueError('无法确定里外基准，请用--outside-side手动指定外侧。')
             print('装箱优先：跨层先里后外，外侧 '+outside_side if outside_side else '里外基准未确定，保留原可行顺序；可用--outside-side手动指定。')
-            packer=RobotTwoPhasePacker(pallet,PaperConfig(**parameters),ApproachConfig(open_directions=args.open_direction or ('+Z',),outside_side=outside_side,direction_policy=args.direction_policy,coordinate_frame=PUBLIC_FRAME),robot_verifier=verifier)
+            if verifier is not None:verifier.diagnostics_dir=Path(args.output_json or ROOT/'output/robot2025_plan.json').parent
+            packer=RobotTwoPhasePacker(pallet,PaperConfig(**parameters),ApproachConfig(open_directions=args.open_direction or ('+Z',),outside_side=outside_side,direction_policy=args.direction_policy,coordinate_frame=PUBLIC_FRAME),robot_verifier=verifier,progressive=verifier is not None)
         else:packer=PaperTwoPhasePacker(pallet,PaperConfig(**parameters))
         result=packer.pack(boxes,log=print)
         algorithm_seconds = time.perf_counter() - algorithm_started
@@ -129,7 +130,9 @@ def main(argv: list[str] | None = None) -> int:
                           "scope": "solver_setup_and_packing_including_enabled_robot_verification; excludes_input_and_export"}
     if import_metadata is not None: document["input_import"] = import_metadata
     if args.algorithm in ("paper","robot2025"):
-        if args.algorithm=="robot2025":annotate_robot_document(document,packer)
+        if args.algorithm=="robot2025":
+            annotate_robot_document(document,packer)
+            document.update(completion_status=packer.completion_status,packing_completed=not bool(result.unplaced))
         else:annotate_document(document,packer.diagnostics)
         if output_json is None: output_json=ROOT/"output"/("robot2025_plan.json" if args.algorithm=="robot2025" else "paper_plan.json")
     from ananno_phase2.pallet_coordinates import public_document

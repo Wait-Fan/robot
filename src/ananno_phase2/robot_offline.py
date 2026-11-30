@@ -213,7 +213,20 @@ class OfflineRobotVerifier:
 
     def verify(self,placements,pallet,approach,*,cancelled=None):
         from .robot_verification_cache import verify_pallets
-        return verify_pallets(self,placements,pallet,approach,cancelled=cancelled)
+        from .run_control import PackingTimedOut
+        from .packer import PackingCancelled
+        self._live_snapshot=None
+        try:
+            if getattr(self,'incremental_mode',False):
+                return self._verify_sequence(placements,pallet,approach.calculation_config(),cancelled=cancelled)
+            return verify_pallets(self,placements,pallet,approach,cancelled=cancelled)
+        except (PackingTimedOut,PackingCancelled,InterruptedError) as exc:
+            snapshot=getattr(self,'_live_snapshot',None)
+            if snapshot is not None:
+                report,ordered=snapshot()
+                exc.motion_report=report;exc.placements=ordered
+            raise
+        finally:self._live_snapshot=None
 
     def save_verified_pallet(self,key,placements,report):
         directory=getattr(self,'diagnostics_dir',None)
@@ -303,10 +316,10 @@ class OfflineRobotVerifier:
                     'Each pallet independently starts at the configured robot state',
                     'Incoming box pose follows the configured pick TCP and grasp convention',
                     'Final approach Cartesian waypoints 5mm; joint edges discretely checked; no exact continuous-collision guarantee']}
-            if status=='verified':
+            if status=='verified' and not getattr(self,'incremental_mode',False):
                 if len(self.cache)>=16:self.cache.pop(next(iter(self.cache)))
                 self.cache[signature]=copy.deepcopy(report)
-            else:
+            elif status!='verified':
                 complete={d['box_id'] for d in directions_by_box}
                 report['failure_diagnostics']=copy.deepcopy(getattr(self,'_last_failure_details',{}))
                 report['verified_prefix_boxes']=len(complete)
@@ -322,6 +335,9 @@ class OfflineRobotVerifier:
                 self.save_pending_report(report)
                 if callback and report.get('diagnostic_file'):callback('机器人未完成诊断已保存：'+report['diagnostic_file'])
             return report
+        def budget_expired():
+            deadline=getattr(self,'incremental_box_deadline',None)
+            return time.monotonic()-box_began>=budget or (deadline is not None and time.monotonic()>=deadline)
         def move(name,target,linear=False):
             nonlocal current,failure_operation
             failure_operation=name
@@ -331,14 +347,14 @@ class OfflineRobotVerifier:
             if callback:callback(f'机器人验证：箱 {box_number}/{len(ordered)}（{p.box.id}），托盘 {p.pallet_index+1}，动作 {name}')
             def box_cancelled():
                 if cancelled is not None and cancelled():return True
-                if time.monotonic()-box_began>=budget:raise _BoxBudgetExpired()
+                if budget_expired():raise _BoxBudgetExpired()
                 return False
-            if time.monotonic()-box_began>=budget:return 'box_validation_budget_exhausted'
+            if budget_expired():return 'box_validation_budget_exhausted'
             try:
                 path,trajectory,reason,planning_details=self._plan_stage(current,target,linear=linear,cancelled=box_cancelled)
             except _BoxBudgetExpired:return 'box_validation_budget_exhausted'
             except ValueError as exc:return 'trajectory_smoothing_failed:'+str(exc)
-            if time.monotonic()-box_began>=budget:return 'box_validation_budget_exhausted'
+            if budget_expired():return 'box_validation_budget_exhausted'
             if path is None:return reason
             samples=[]
             for a,b in zip(trajectory,trajectory[1:]):
@@ -353,6 +369,7 @@ class OfflineRobotVerifier:
                 'path_metrics':'sampled_smoothed_curve',
                 'carrying_box':self.robot.attachment is not None})
             current=np.asarray(path[-1]);return ''
+        self._live_snapshot=lambda:(result('unverified','job_interrupted',p.box.id),ordered)
         for box_number,p in enumerate(ordered,1):
             if cancelled is not None and cancelled():raise InterruptedError('Robot planning cancelled')
             if p.pallet_index!=active_pallet:
@@ -461,7 +478,7 @@ class OfflineRobotVerifier:
                         best={'cost':cost,'current':current.copy(),'stages':copy.deepcopy(stages[box_stage_start:]),
                               'obstacle':copy.deepcopy(placed[-1]),'direction':chosen_direction,
                               'mode':transfer_mode,'pre_place':pre_place.copy()}
-                    if approach.direction_policy!='preplace_optimized':break
+                    if approach.direction_policy!='preplace_optimized' or getattr(self,'stop_after_first_feasible',False):break
                 if time.monotonic()-box_began>=budget:break
             if best is None:return result('unverified',reason,p.box.id)
             current=best['current'];del stages[box_stage_start:];stages.extend(best['stages'])

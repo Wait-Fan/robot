@@ -105,6 +105,7 @@ def project_scene(pallet, width, height, *, step=None, yaw=35, pitch=28, zoom=1,
     polygons, texts, faces = [], [], []
     direction = (ce*sa,ce*ca,se)
     items = sorted(pallet["packed_items"], key=lambda i: i["sequence"])
+    if step is None and pallet.get('diagnostic_only'):step=pallet.get('diagnostic_step')
     for index, item in enumerate(items if step is None else items[:step]):
         point = [float(item["position"][k]) for k in ("x", "y", "z")]
         size = [float(item["placed_size"][k]) for k in ("length", "width", "height")]
@@ -121,7 +122,9 @@ def project_scene(pallet, width, height, *, step=None, yaw=35, pitch=28, zoom=1,
              ((1,2,6,5),.94,0,1),((0,3,7,4),.94,0,-1)):
             if normal*direction[axis]>1e-12:
                 world = [vertices[j] for j in face]
-                faces.append((axis,world[0][axis],world,shade(palette[ci],factor)))
+                color=({'failed':'#ef4444','verified_prefix':'#22c55e','not_verified':'#94a3b8'}.get(item.get('validation_status'),palette[ci])
+                       if pallet.get('diagnostic_only') else palette[ci])
+                faces.append((axis,world[0][axis],world,shade(color,factor)))
         if labels:
             top = projected((point[0]+size[0]/2, point[1]+size[1]/2, point[2]+size[2]))
             texts.append((top[0], top[1], str(item["sequence"])))

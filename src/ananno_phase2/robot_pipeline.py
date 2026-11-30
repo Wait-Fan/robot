@@ -59,16 +59,38 @@ class RobotLayerBuilder(PaperLayerBuilder):
             items=[p for p in result.placements if p.pallet_index==index]
             if self.log:self.log(f'机器人验证：第一阶段托盘 {pallet_number}/{len(pallet_ids)}，{len(items)} 箱')
             partial=False
-            try:ordered,audit,_=_validated_sequence(items,self.pallet,self.config,self.approach,self.robot_verifier,self.cancelled)
+            state=getattr(self.owner,'_progressive_state',None)
+            if state:state.active=items
+            motion=None
+            try:ordered,audit,motion=_validated_sequence(items,self.pallet,self.config,self.approach,self.robot_verifier,self.cancelled)
             except RobotPlanningIncomplete as problem:
+                state=getattr(self.owner,'_progressive_state',None)
+                if state:state.failure(problem.placements or items,problem.motion_report)
                 pending.append({'pallet':index+1,'reason':str(problem),'boxes':len(items)})
-                ordered,audit=self._verified_prefix(problem)
+                if state:
+                    from .robot_progressive import verified_prefix
+                    ordered,motion=verified_prefix(problem.placements or items,problem.motion_report or {},self.pallet,self.config,self.approach)
+                    ordered=ordered or None;audit={'passed':ordered is not None}
+                else:
+                    ordered,audit=self._verified_prefix(problem)
+                    motion=getattr(self,'_prefix_motion',None)
                 partial=ordered is not None
                 if ordered is None:
                     if self.log:self.log(f'第一阶段托盘 {index+1} 暂无可保留的完整前缀，继续检查其他托盘。')
                     continue
+            if ordered is None and state and motion is not None:
+                state.failure(items,motion,audit.get('reason','sequence_failed'))
+                from .robot_progressive import verified_prefix
+                ordered,confirmed=verified_prefix(items,motion,self.pallet,self.config,self.approach)
+                if ordered:motion=confirmed;partial=True
+                else:ordered=None
             if ordered is None:
+                state=getattr(self.owner,'_progressive_state',None)
+                if state and motion is None:state.failure(items,motion,audit.get('reason','sequence_failed'))
                 failed.append({'pallet':index+1,'reason':audit['reason'],'boxes':len(items)});continue
+            state=getattr(self.owner,'_progressive_state',None)
+            if state:state.accept(ordered,motion,'phase1')
+            if state:state.active=[]
             new_index=len({p.pallet_index for p in kept})
             for p in ordered:kept.append(replace(p,pallet_index=new_index,order=len(kept)+1))
             if partial:
@@ -106,11 +128,12 @@ class RobotLayerBuilder(PaperLayerBuilder):
         # Exact positive-cache verification retains geometry/stability checks.
         try:confirmed,audit,motion=_validated_sequence(prefix,self.pallet,self.config,self.approach,self.robot_verifier,self.cancelled)
         except RobotPlanningIncomplete:return None,{}
+        self._prefix_motion=motion
         return confirmed,audit
 
 
 class RobotTwoPhasePacker(PaperTwoPhasePacker):
-    def __init__(self,pallet,config=None,approach=None,robot_verifier=None,*,seal_verified_pallets=False):
+    def __init__(self,pallet,config=None,approach=None,robot_verifier=None,*,seal_verified_pallets=False,progressive=False,incremental=True):
         super().__init__(pallet,config);self.input_approach=approach or ApproachConfig();self.approach=self.input_approach.calculation_config()
         from .robot_execution_constraints import RobotExecutionConstraintSet
         self.constraints=RobotExecutionConstraintSet(pallet,self.config)
@@ -123,6 +146,8 @@ class RobotTwoPhasePacker(PaperTwoPhasePacker):
             self.constraints.tool_config=verifier_grasp_config(robot_verifier)
         self.constraints.tool_outside_side=self.approach.outside_side
         self.seal_verified_pallets=seal_verified_pallets;self._sealed_pallet_indices=set()
+        self.progressive=progressive;self.completion_status='completed'
+        self.incremental=incremental
 
     def _make_layer_builder(self,cancelled=None,log=None):
         return RobotLayerBuilder(self.pallet,self.config,cancelled=cancelled,log=log,approach=self.approach,robot_verifier=self.robot_verifier,owner=self)
@@ -202,6 +227,12 @@ class RobotTwoPhasePacker(PaperTwoPhasePacker):
         self._sealed_pallet_indices=set()
         setter=getattr(self.robot_verifier,'set_log_callback',None)
         if setter:setter(log)
+        if self.progressive and self.robot_verifier is not None:
+            if self.incremental:
+                from .robot_boxwise import BoxwisePacking
+                return BoxwisePacking(self,boxes,progress,cancelled,log).run()
+            from .robot_progressive import ProgressivePacking
+            return ProgressivePacking(self,boxes,progress,cancelled,log).run()
         if log:
             log(f'Ananno2025允许来向{"、".join(self.approach.open_directions)}；'+
                 ('已启用'+getattr(self.robot_verifier,'config',{}).get('robot_name','EC66')+'离线IK、碰撞与路径验证。' if self.robot_verifier is not None else '轻量开放侧模型，未启用机械臂IK/关节轨迹验证。'))

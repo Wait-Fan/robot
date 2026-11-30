@@ -215,7 +215,7 @@ class PalletCard(QFrame):
         self.setObjectName("palletCard")
         self.setProperty("selected", False)
         self.pallet = pallet
-        self.step = len(pallet["packed_items"])
+        self.step = pallet.get('diagnostic_step',len(pallet["packed_items"]))
         self.playing = False
         self.timer = QTimer(self)
         self.timer.setInterval(450)
@@ -311,7 +311,7 @@ class PalletCard(QFrame):
             utilization = sum(item["placed_size"]["length"] * item["placed_size"]["width"] *
                               item["placed_size"]["height"] for item in self.pallet["packed_items"]) / volume
         self.caption.setText(f"箱数 {count}  |  填充率 {utilization:.1%}  |  步骤 {self.step}/{count}")
-        self.status_label.setText("播放中" if self.playing else ("已装载" if self.step == count else "逐箱预览"))
+        self.status_label.setText('诊断垛型 · 不可执行' if self.pallet.get('diagnostic_only') else "播放中" if self.playing else ("已装载" if self.step == count else "逐箱预览"))
         self.canvas.render(self.pallet, self.step, self.colors.currentData(), self.labels.isChecked())
 
     def rate_changed(self, value):
