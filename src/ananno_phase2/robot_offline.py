@@ -13,7 +13,7 @@ from .robot_approach import OpenDirectionModel
 from .robot_profiles import identify_robot,resolve_scene_resource
 from .robot_validation_settings import planning_options
 from .robot_grasp import placement_grasp,verifier_grasp_config
-from .robot_motion import motion_options,preplace_pose
+from .robot_motion import motion_options,placement_entry_pose
 from .joint_trajectory import smooth_trajectory,evaluate_segment,TrajectoryValidationError
 from .pallet_coordinates import INTERNAL_FRAME
 
@@ -25,6 +25,10 @@ class OfflineRobotVerifier:
         self.path=Path(scene_path).resolve()
         self.config=json.loads(self.path.read_text(encoding='utf-8-sig'))
         c=self.config;settings=planning_options(c);motion_options(c)
+        self.prefer_short_motion=True
+        self.report_guided=True
+        from .report_search import search_options
+        search_options(c)
         def file(key):return resolve_scene_resource(self.path,c[key])
         actual_robot=identify_robot(file('urdf'))
         if c.get('robot_id',actual_robot)!=actual_robot:raise ValueError('机械臂型号与URDF模型不一致')
@@ -58,6 +62,10 @@ class OfflineRobotVerifier:
     def screen(self,placements,pallet,approach,*,cancelled=None):
         from .robot_screen import screen_sequence
         return screen_sequence(self,placements,pallet,approach,cancelled=cancelled)
+
+    def screen_candidate(self,current,candidate,pallet,approach,**kwargs):
+        from .robot_candidate_screen import screen_candidate
+        return screen_candidate(self,current,candidate,pallet,approach,**kwargs)
 
     def configure_pallet_axes(self,input_pallet):
         """Map the new calculation frame into the existing physical pallet frame."""
@@ -95,8 +103,13 @@ class OfflineRobotVerifier:
                     if pair not in details['collision_pairs'] and len(details['collision_pairs'])<8:details['collision_pairs'].append(pair)
             return passed
         deadline=time.monotonic()+self.path_seconds
+        if not linear and getattr(self,'prefer_short_motion',False):
+            deadline=min(deadline,attempt.get('deadline') or deadline)
         if cancelled is not None and cancelled():raise InterruptedError("Robot planning cancelled")
         if not valid(start):return None,'motion_start_state_in_collision'
+        if not linear and getattr(self,'prefer_short_motion',False):
+            from .robot_transfer import plan_transfer
+            return plan_transfer(self,start,target,valid,deadline,rrt_connect,cancelled)
         if not linear:
             remaining=deadline-time.monotonic()
             if remaining<=0:return None,'path_budget_exhausted'
@@ -158,6 +171,11 @@ class OfflineRobotVerifier:
 
     def _timed(self,path,*,linear=False,cancelled=None):
         self._timing_details={}
+        from .robot_transfer import path_cost,CostBudgetExpired
+        cost_deadline=time.monotonic()+.08
+        def edge_cost(route):
+            try:return path_cost(route,self.robot,deadline=cost_deadline,cancelled=cancelled)
+            except CostBudgetExpired:return None
         def cartesian_corridor(q,a,b):
             left,right,pose=self.robot.fk(a),self.robot.fk(b),self.robot.fk(q)
             delta=right[:3,3]-left[:3,3];length=float(delta@delta)
@@ -169,22 +187,26 @@ class OfflineRobotVerifier:
         return smooth_trajectory(path,self.robot.velocity,self.acceleration,self.robot.valid,
             lower=getattr(self.robot,'lower',np.full(6,-np.inf)),upper=getattr(self.robot,'upper',np.full(6,np.inf)),
             resolution=self.resolution,shortcut=not linear,cancelled=cancelled,
-            segment_valid=cartesian_corridor if linear else None,diagnostics=self._timing_details)
+            segment_valid=cartesian_corridor if linear else None,diagnostics=self._timing_details,
+            edge_cost=edge_cost if getattr(self,'prefer_short_motion',False) and not linear else None)
 
     def _plan_stage(self,start,target,*,linear=False,cancelled=None):
         """Retry only this operation; keep the same start, scene and attachment."""
         retries=planning_options(self.config)['local_motion_retries'];attempts=[];goals=[]
-        previous=getattr(self,'_active_motion_attempt',None)
+        previous=getattr(self,'_active_motion_attempt',None);blocked_transits=set()
+        short=bool(getattr(self,'prefer_short_motion',False)) and not linear
+        max_attempts=retries+1+(2 if short else 0);retry_round=0;attempt_deadline=None
         try:
-            for number in range(retries+1):
+            for number in range(max_attempts):
                 if cancelled is not None and cancelled():raise InterruptedError('Robot planning cancelled')
-                self._active_motion_attempt={'number':number,'goals':goals}
+                if short and attempt_deadline is None:attempt_deadline=time.monotonic()+self.path_seconds
+                self._active_motion_attempt={'number':number,'goals':goals,'blocked_transits':blocked_transits,'deadline':attempt_deadline}
                 self._motion_details={};self._timing_details={};began=time.monotonic()
                 trajectory=None;curve_details={};path=None
                 try:
                     path,reason=self._move(start,target,linear=linear,cancelled=cancelled)
                     if path is not None:
-                        try:trajectory=self._timed(path,linear=linear,cancelled=cancelled)
+                        try:trajectory=self._timed(path,linear=linear or self._motion_details.get('path_kind','').startswith('cartesian_'),cancelled=cancelled)
                         except TrajectoryValidationError as exc:
                             reason='trajectory_smoothing_failed:'+str(exc);curve_details=exc.details
                         except ValueError as exc:reason='trajectory_smoothing_failed:'+str(exc)
@@ -193,19 +215,28 @@ class OfflineRobotVerifier:
                             wall_seconds=time.monotonic()-began,planning=copy.deepcopy(self._motion_details),
                             smoothing=copy.deepcopy(curve_details or self._timing_details))
                 if trajectory is None and path is not None:record['candidate_path']=copy.deepcopy(path)
+                if trajectory is None and path is not None and self._motion_details.get('path_kind','').startswith('cartesian_'):
+                    blocked_transits.add(self._motion_details['path_kind'])
                 attempts.append(record)
                 details={'start_joints_rad':np.asarray(start).tolist(),'target_tcp_pose':np.asarray(target).tolist(),
                          'linear':linear,'attempts':attempts,'original_path':path}
                 self._last_failure_details=details
-                if trajectory is not None:return path,trajectory,'',details
+                if trajectory is not None:
+                    callback=getattr(self,'log_callback',None)
+                    if callback and self._motion_details.get('path_kind'):
+                        callback('机器人运动路径：'+self._motion_details['path_kind'])
+                    return path,trajectory,'',details
                 callback=getattr(self,'log_callback',None)
                 if callback:
                     summary={'ik':record['planning'].get('ik',{}).get('status'),
                         'rrt':record['planning'].get('rrt',{}).get('status'),
                         'collision_pairs':record['planning'].get('collision_pairs',[]),
                         'curve_failures':list(dict.fromkeys(f['category'] for f in record['smoothing'].get('failures',[])))}
-                    callback(f'机器人局部重试：第 {number+1}/{retries+1} 次未通过；原因 {reason}；摘要 '+json.dumps(summary,ensure_ascii=False))
+                    callback(f'机器人局部重试：第 {number+1}/{max_attempts} 次未通过；原因 {reason}；摘要 '+json.dumps(summary,ensure_ascii=False))
                 if reason in ('motion_start_state_in_collision','box_validation_budget_exhausted'):break
+                if not (short and path is not None and self._motion_details.get('path_kind','').startswith('cartesian_')):
+                    retry_round+=1;attempt_deadline=None
+                    if retry_round>retries:break
             return None,None,reason,details
         finally:
             if previous is None:self.__dict__.pop('_active_motion_attempt',None)
@@ -267,7 +298,9 @@ class OfflineRobotVerifier:
             'path_seconds':self.path_seconds,'acceleration':self.acceleration.tolist(),
             'grasp_rotation':self.grasp_rotation.tolist(),'tcp_offset':self.tcp_offset.tolist()},
             sort_keys=True,default=lambda v:v.tolist()).encode()).hexdigest()
-        context=hashlib.sha256((context+'local_recovery_original_path_v3'+str(approach.outside_side)).encode()).hexdigest()
+        prefer_top=getattr(self,'prefer_top_placement',False)
+        context=hashlib.sha256((context+'short_motion_cartesian_first_v5'+str(getattr(self,'prefer_short_motion',False))+
+                               str(approach.outside_side)+str(prefer_top)).encode()).hexdigest()
         options=motion_options(self.config);grasp_config=verifier_grasp_config(self)
         signature=(context,pallet.length,pallet.width,pallet.max_height,approach.open_directions,approach.direction_policy,
             tuple((p.box.id,p.box.length,p.box.width,p.box.height,p.pallet_index,p.point.x,p.point.y,p.point.z,p.orientation.code,p.order,p.orientation.length,p.orientation.width,p.orientation.height) for p in ordered))
@@ -363,7 +396,7 @@ class OfflineRobotVerifier:
             stages.append({'box_id':p.box.id,'pallet':p.pallet_index+1,'operation':name,
                 'trajectory':trajectory,'target_tcp_pose':target.tolist(),
                 'planning_attempts':planning_details['attempts'],
-                'path_mode':'cartesian_linear' if linear else 'joint_rrt_connect',
+                'path_mode':planning_details['attempts'][-1]['planning'].get('path_kind','cartesian_linear' if linear else 'joint_rrt_connect'),
                 'joint_motion_rad':float(sum(np.sum(np.abs(b-a)) for a,b in zip(samples,samples[1:]))),
                 'tcp_path_length_m':float(sum(np.linalg.norm(self.robot.fk(b)[:3,3]-self.robot.fk(a)[:3,3]) for a,b in zip(samples,samples[1:]))),
                 'path_metrics':'sampled_smoothed_curve',
@@ -431,25 +464,20 @@ class OfflineRobotVerifier:
             if reason:return result('unverified',reason,p.box.id)
             held_state=current.copy();held_stage_count=len(stages);placed_count=len(placed);attempts=[]
             def entry_pose(chosen_direction):
-                if approach.direction_policy=='preplace_optimized':return preplace_pose(target,self.base_pallet,chosen_direction,options)
-                local_axis='XYZ'.index(chosen_direction[1]);positive=chosen_direction[0]=='+'
-                travel=self.distance
-                if approach.direction_policy=='side_direct_first' and local_axis<2:
-                    low=(p.point.x,p.point.y)[local_axis]*self.scale
-                    width=oriented_size[local_axis];limit=(pallet.length,pallet.width)[local_axis]*self.scale
-                    travel=max(travel,(limit-low if positive else low+width)+self.distance)
-                direction=np.zeros(3);direction[local_axis]=1 if positive else -1
-                pose=target.copy();pose[:3,3]+=self.base_pallet[:3,:3]@direction*travel
-                return pose
+                return placement_entry_pose(target,self.base_pallet,chosen_direction,policy=approach.direction_policy,
+                    options=options,distance=self.distance,placement=p,pallet=pallet,scale=self.scale)
             if approach.direction_policy=='preplace_optimized':
                 origin=self.robot.fk(held_state)[:3,3]
-                routes=[(d,'joint_rrt_optimized') for d in sorted(available,key=lambda d:float(np.linalg.norm(entry_pose(d)[:3,3]-origin)))]
+                routes=[(d,'joint_rrt_optimized') for d in sorted(available,
+                    key=lambda d:float(np.linalg.norm(entry_pose(d)[:3,3]-origin)))]
             elif approach.direction_policy=='side_direct_first':
                 origin=self.robot.fk(held_state)[:3,3]
                 horizontal=sorted((d for d in available if d!='+Z'),key=lambda d:float(np.linalg.norm(entry_pose(d)[:3,3]-origin)))
                 routes=[(d,'cartesian_direct') for d in horizontal]+[(d,'joint_rrt') for d in horizontal]
                 routes.extend((d,'joint_rrt') for d in available if d=='+Z')
             else:routes=[(d,'joint_rrt') for d in available]
+            if prefer_top:
+                routes.sort(key=lambda route:route[0]!='+Z')
             best=None;reason='no_valid_preplacement_route'
             for chosen_direction,transfer_mode in routes:
                 # Preserve a complete feasible route if the remaining budget
@@ -462,7 +490,14 @@ class OfflineRobotVerifier:
                 self.robot.set_obstacles(environment+placed)
                 self.robot.attachment=(size,np.linalg.inv(box_tcp))
                 pre_place=entry_pose(chosen_direction)
-                reason=move('transfer',pre_place,transfer_mode=='cartesian_direct')
+                if prefer_top and chosen_direction=='+Z':
+                    from .robot_transfer import overhead_tcp_height
+                    self._top_transfer_height=overhead_tcp_height(placed,self.robot.attachment,
+                                                                  self.robot.fk(current),pre_place)
+                try:
+                    reason=move('transfer',pre_place,transfer_mode=='cartesian_direct')
+                finally:
+                    self.__dict__.pop('_top_transfer_height',None)
                 if not reason:reason=move('place',target,True)
                 if not reason:
                     self.robot.attachment=None

@@ -223,7 +223,15 @@ def anchor_inside_out(placements,pallet,outside_side):
     return result
 
 
-def _strict_sequence(placements,pallet,config,approach,cancelled=None):
+def row_priority(item, approach):
+    """Base height, then distance of the inside edge along the row depth."""
+    side=approach.outside_side
+    axis=0 if side and side.endswith('X') else 1
+    depth=extent(item)[axis]
+    return item.point.z, -depth[1] if side and side.startswith('-') else depth[0]
+
+
+def _strict_sequence(placements,pallet,config,approach,cancelled=None,*,layer_rows=False):
     from .robot_execution_constraints import RobotExecutionConstraintSet,pattern_connected
     model=OpenDirectionModel(approach);constraints=RobotExecutionConstraintSet(pallet,config)
     constraints.cancelled=cancelled
@@ -245,6 +253,10 @@ def _strict_sequence(placements,pallet,config,approach,cancelled=None):
                 # Depth intervals must be fully separated to impose a hard
                 # frontier. Overlapping footprints may need the same support.
                 deeper=(a[axis][1]<=b[axis][0]+EPS if positive else a[axis][0]>=b[axis][1]-EPS)
+                if layer_rows:
+                    # Two rows at different heights can be filled bottom-up.
+                    # Support and open-side filtering still apply independently.
+                    deeper=deeper and abs(p.point.z-q.point.z)<=EPS
                 if deeper:edge(p.box.id,q.box.id)
                 if abs(p.z2-q.point.z)<=EPS and all(min(a[k][1],b[k][1])-max(a[k][0],b[k][0])>EPS for k in (0,1)):
                     edge(p.box.id,q.box.id)
@@ -254,7 +266,8 @@ def _strict_sequence(placements,pallet,config,approach,cancelled=None):
         ready=[items[key] for key in remaining if indegree[key]==0]
         if not ready:return None,{'passed':False,'reason':'strict_inside_out:support_depth_dependency_cycle',
                                   'remaining_ids':sorted(remaining),'checks':checks}
-        p=min(ready,key=lambda p:_sequence_priority(p,approach))
+        p=min(ready,key=lambda p:(p.pallet_index,*row_priority(p,approach),p.order,p.box.id)
+              if layer_rows else _sequence_priority(p,approach))
         previous=[q for q in ordered if q.pallet_index==p.pallet_index]
         valid=constraints.validate(p,previous,check_pattern=False)
         available=model.available_directions(p,previous)
@@ -273,13 +286,17 @@ def _strict_sequence(placements,pallet,config,approach,cancelled=None):
         'open_directions':list(approach.open_directions),'changed_order':any(p.box.id!=q.box.id for p,q in zip(sorted(placements,key=lambda p:p.order),ordered))}
 
 
-def executable_sequence(placements,pallet,config,approach,cancelled=None):
+def executable_sequence(placements,pallet,config,approach,cancelled=None,*,layer_rows=False):
     approach=approach.calculation_config()
-    ordered,audit=(_strict_sequence if approach.outside_side else _executable_sequence)(placements,pallet,config,approach,cancelled)
+    if approach.outside_side:
+        ordered,audit=_strict_sequence(placements,pallet,config,approach,cancelled,layer_rows=layer_rows)
+    else:
+        ordered,audit=_executable_sequence(placements,pallet,config,approach,cancelled)
     audit['direction_selection_policy']=approach.direction_policy
     audit['direction_choice_status']='geometric_candidate_only'
-    audit['sequencing_policy']={'name':'whole_pallet_depth_frontier' if approach.outside_side else 'original_feasible_order',
+    audit['sequencing_policy']={'name':'layer_rows' if layer_rows and approach.outside_side else 'whole_pallet_depth_frontier' if approach.outside_side else 'original_feasible_order',
         'outside_side':approach.outside_side,'preference_only':not bool(approach.outside_side),'fallback_used':False,
-        'priority':['pallet','support_and_depth_dependencies','far_to_near','base_height','source_order'] if approach.outside_side else ['source_order'],
+        'priority':(['pallet','support_and_same_height_depth_dependencies','base_height','far_to_near','source_order'] if layer_rows else
+            ['pallet','support_and_depth_dependencies','far_to_near','base_height','source_order']) if approach.outside_side else ['source_order'],
         'hard_constraints_take_precedence':True,'strict_inside_out':bool(approach.outside_side)}
     return ordered,audit

@@ -65,8 +65,8 @@ class RobotExecutionConstraintSet(PaperConstraintSet):
                 return Feasibility(False,'吸盘放置包络与箱 '+other.box.id+' 干涉')
         return result
 
-    def validate_pallet(self,placements):
-        if not pattern_connected(placements,self.pallet,getattr(self,'cancelled',None)):
+    def validate_pallet(self,placements,*,require_pattern=True):
+        if require_pattern and not pattern_connected(placements,self.pallet,getattr(self,'cancelled',None)):
             return Feasibility(False,'箱体布局缺少与托盘角点连通的对齐关系')
         placed=[]
         for candidate in sorted(placements,key=lambda p:p.order):

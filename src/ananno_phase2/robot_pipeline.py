@@ -229,6 +229,9 @@ class RobotTwoPhasePacker(PaperTwoPhasePacker):
         if setter:setter(log)
         if self.progressive and self.robot_verifier is not None:
             if self.incremental:
+                if getattr(self.robot_verifier,'report_guided',False):
+                    from .robot_report_planner import ReportGuidedPacking
+                    return ReportGuidedPacking(self,boxes,progress,cancelled,log).run()
                 from .robot_boxwise import BoxwisePacking
                 return BoxwisePacking(self,boxes,progress,cancelled,log).run()
             from .robot_progressive import ProgressivePacking
@@ -278,6 +281,8 @@ def annotate_robot_document(document,packer):
         document['algorithm']='Ananno2025 research extension with offline '+name+' IK/collision/RRT-Connect'
         document['reproduction_status']='robot_offline_model_extension_not_hardware_verified'
     document['robot_diagnostics']=packer.robot_diagnostics
+    from .pallet_report import annotate_outcomes
+    annotate_outcomes(document,getattr(packer,'completion_status','completed'))
     root=Path(__file__).resolve().parents[2]
     manifest=root/'provenance/baseline_2024_manifest.json'
     baseline=json.loads(manifest.read_text(encoding='utf-8'))

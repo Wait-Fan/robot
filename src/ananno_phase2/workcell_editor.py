@@ -98,10 +98,17 @@ class WorkcellEditor(W.QDialog):
         self.path_budget=spin(options['path_budget_seconds'],.1,3600,1);self.path_budget.setObjectName('pathValidationSeconds');self.path_budget.setSingleStep(.5)
         self.full_batch=W.QSpinBox();self.full_batch.setRange(1,10000);self.full_batch.setValue(options['full_validation_batch_size'])
         self.local_retries=W.QSpinBox();self.local_retries.setObjectName('localMotionRetries');self.local_retries.setRange(0,5);self.local_retries.setValue(options['local_motion_retries'])
-        self.tiered_check=W.QCheckBox('GA快速筛选后，按排名分批完整验证');self.tiered_check.setChecked(options['tiered_validation'])
+        self.tiered_check=W.QCheckBox('启用端点快速筛选与排序');self.tiered_check.setChecked(options['tiered_validation'])
         planning_form.addRow('每箱验证上限 / 秒',self.box_budget);planning_form.addRow('单次路径规划预算 / 秒',self.path_budget)
         planning_form.addRow('单段失败后局部重试 / 次',self.local_retries)
-        planning_form.addRow('详细验证批次 / 个',self.full_batch);planning_form.addRow(self.tiered_check)
+        planning_form.addRow('完整路径候选 Top-K / 个',self.full_batch);planning_form.addRow(self.tiered_check)
+        from .report_search import search_options
+        search=search_options(self.state.config);self.report_fields={}
+        for key,name,title,maximum in (('lookahead_depth','reportLookaheadDepth','剩余任务前瞻 / 步',3),
+                                      ('local_backtrack_limit','reportBacktrackLimit','每盘最多局部回退 / 次',10)):
+            field=W.QSpinBox();field.setObjectName(name);field.setRange(0,maximum);field.setValue(search[key])
+            self.report_fields[key]=field;planning_form.addRow(title,field)
+            field.valueChanged.connect(lambda value,key=key:self._planning_changed(key,value))
         motion=motion_options(self.state.config)
         self.pick_lift=spin(motion['pick_lift_m']*1000,1,2000);self.pick_lift.setObjectName('pickLiftMm')
         self.preplace_height=spin(motion['preplace_height_m']*1000,1,2000);self.preplace_height.setObjectName('preplaceHeightMm')
@@ -110,7 +117,7 @@ class WorkcellEditor(W.QDialog):
             planning_form.addRow(title,widget);widget.valueChanged.connect(lambda value,key=key:self._planning_changed(key,value/1000))
         smooth_note=W.QLabel('搬运段可绕障；最后从预放置点下降或斜下降。关节轨迹自动做避障捷径和连续速度/加速度平滑，抓取及释放等操作边界保留停止。')
         smooth_note.setWordWrap(True);planning_form.addRow(smooth_note)
-        note=W.QLabel('完整机器人检查采用逐箱验证并固定：新增箱的抓取、搬运、放置和撤离全部通过后，才提交其位置与顺序；候选失败则尝试其他位置或姿态，已固定箱不动。同箱同盘的位置尝试共享单箱时限。超时/停止也输出部分结果和失败诊断。GA批次仅用于旧版接口。')
+        note=W.QLabel('按开题报告：几何筛选→快速可达/碰撞预筛→Top-K完整路径→前瞻后固定。同类箱共享候选尝试；当前盘允许有限回退，已封存盘不动。未验证候选与失败原因仍会输出。关闭快筛用于对照，完整路径验证仍保留。')
         note.setWordWrap(True);planning_form.addRow(note)
         for widget,key in ((self.box_budget,'box_budget_seconds'),(self.path_budget,'path_budget_seconds'),(self.full_batch,'full_validation_batch_size'),(self.local_retries,'local_motion_retries')):
             widget.valueChanged.connect(lambda value,key=key:self._planning_changed(key,value))
@@ -169,6 +176,9 @@ class WorkcellEditor(W.QDialog):
             field.setRange(min(.001,value),max(3600.,value));field.setValue(value)
         self.full_batch.setMaximum(max(10000,options['full_validation_batch_size']))
         self.full_batch.setValue(options['full_validation_batch_size']);self.tiered_check.setChecked(options['tiered_validation'])
+        from .report_search import search_options
+        for key,value in search_options(self.state.config).items():
+            if key in self.report_fields:self.report_fields[key].setValue(value)
         self.local_retries.setValue(options['local_motion_retries'])
         self._syncing=False;self._sync_joints()
 

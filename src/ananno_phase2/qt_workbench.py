@@ -326,6 +326,10 @@ class PackingWorkbench(W.QMainWindow):
         self.audit_box=W.QPlainTextEdit();self.audit_box.setReadOnly(True)
         self.audit_box.setFont(G.QFont("Consolas",9))
         self.tabs.addTab(self.audit_box,"算法 / 约束记录")
+        self.pallet_outcomes_table=self._table_tab('托盘结果',['状态','托盘/来源','箱数/候选箱数','失败箱','失败动作','原因'])
+        self.pallet_outcomes_table.setToolTip('双击成功行查看托盘；双击失败行打开候选诊断。候选可包含已验证前缀，不计入已装箱总数。')
+        self.pallet_outcomes_table.setColumnWidth(0,160);self.pallet_outcomes_table.setColumnWidth(2,130)
+        self.pallet_outcomes_table.cellDoubleClicked.connect(self.show_pallet_outcome)
         self._enable_animation(False)
 
     def _table_tab(self,title,headings):
@@ -574,9 +578,9 @@ class PackingWorkbench(W.QMainWindow):
             except Exception as exc:self._error(str(exc));return
         status=result.get('completion_status','completed');partial=status!='completed'
         self.progress_bar.setValue(int(100*result['packed_box_count']/max(1,result['input_box_count'])) if partial else 100)
-        self.progress_text.setText((f"部分结果已输出：已验证 {result['packed_box_count']} 箱，余箱 {result['unplaced_box_count']} 箱；" if partial else '完成，')+f"总处理时间 {result['elapsed_seconds']:.3f} 秒（含读取和导出）"+
+        self.progress_text.setText(((('求解结束，部分未通过；' if status=='partial' else '部分结果已输出；')+f"已验证 {result['packed_box_count']} 箱，余箱 {result['unplaced_box_count']} 箱；") if partial else '完成，')+f"总处理时间 {result['elapsed_seconds']:.3f} 秒（含读取和导出）"+
             ('\n已保留当前历史画面，可点击“查看本次结果”。' if preserve_view else ''))
-        self._set_status({'timed_out':'已超时（部分结果）','cancelled':'已停止（部分结果）','partial':'部分完成'}.get(status,'已完成'));self.refresh_history()
+        self._set_status({'timed_out':'已超时（部分结果）','cancelled':'已停止（部分结果）','partial':'求解结束（部分未通过）'}.get(status,'已完成'));self.refresh_history()
         self._log(f"{'部分完成' if partial else '完成'}：{result['packed_box_count']} 箱，{result['pallet_count']} 托盘；余箱 {result['unplaced_box_count']} 箱；算法计算时间 {result['algorithm_seconds']:.3f} 秒，总处理时间 {result['elapsed_seconds']:.3f} 秒。")
 
     @C.pyqtSlot(str)
@@ -623,8 +627,28 @@ class PackingWorkbench(W.QMainWindow):
         if not ok:return
         path=(self.result_path.parent/records[labels.index(choice)]['file']).resolve()
         if path.parent!=self.result_path.parent.resolve():self._view_error('失败垛型路径无效');return
-        try:self.load_result_file(path)
+        try:self.open_failure_preview(path,records[labels.index(choice)])
         except Exception as exc:self._view_error(str(exc))
+
+    def show_pallet_outcome(self,row,column):
+        record=self._pallet_outcomes[row]
+        if record['status'] in ('verified','candidate'):
+            self.focus_pallet(record['pallet']);return
+        if not record.get('file') or self.result_path is None:
+            W.QMessageBox.information(self,'未安排余箱',record['reason']);return
+        try:self.open_failure_preview(self.result_path.parent/record['file'],record)
+        except Exception as exc:self._view_error(str(exc))
+
+    def open_failure_preview(self,path,record):
+        path=Path(path).resolve()
+        if self.result_path is None or path.parent!=self.result_path.parent.resolve():raise ValueError('失败垛型路径无效')
+        doc=load_result(path)
+        if not doc.get('diagnostic_only') or not doc['pallets']:raise ValueError('请选择独立失败垛型诊断')
+        dialog=W.QDialog(self);dialog.setAttribute(C.Qt.WA_DeleteOnClose);dialog.setWindowTitle('失败候选垛型 · 未通过验证')
+        dialog.resize(1000,720);layout=W.QVBoxLayout(dialog)
+        layout.addWidget(label(f"来源托盘 {record.get('pallet',record.get('source_pallet','?'))} · 失败箱 {record.get('box_id','?')} · 动作 {record.get('operation','?')}\n原因：{record.get('reason','未验证')}\n绿色为已验证前缀，红色为失败箱，灰色为未验证箱。此图不可执行。",wrap=True))
+        card=PalletCard(doc['pallets'][0]);card.motion_button.setEnabled(False)
+        layout.addWidget(card,1);self._failure_preview=dialog;dialog.show()
 
     def display_document(self,document,path=None):
         from .pallet_coordinates import public_document
@@ -634,6 +658,13 @@ class PackingWorkbench(W.QMainWindow):
         self._motion_windows.clear()
         self.pause_animation();self.document,self.result_path=document,Path(path) if path else None
         self.failure_layout_button.setVisible(bool(document.get('robot_diagnostics',{}).get('failure_layouts')))
+        from .pallet_report import pallet_outcomes
+        self._pallet_outcomes=document.get('pallet_outcomes',pallet_outcomes(document))
+        self.pallet_outcomes_table.setRowCount(len(self._pallet_outcomes))
+        outcome_labels={'verified':'验证通过','candidate':'几何候选','failed':'验证未通过的候选','unplaced':'未安排余箱'}
+        for row,record in enumerate(self._pallet_outcomes):
+            values=[outcome_labels[record['status']],record['pallet'] or '—',record['box_count'],record['box_id'],record['operation'],record['reason']]
+            for col,value in enumerate(values):self.pallet_outcomes_table.setItem(row,col,W.QTableWidgetItem(str(value)))
         self.page=0;self._applied_search="";self.search.clear()
         self.pallet_filter.blockSignals(True);self.pallet_filter.clear();self.pallet_filter.addItem("全部托盘")
         self.pallet_filter.addItems([f"托盘 {p['pallet_index']}" for p in document["pallets"]]);self.pallet_filter.blockSignals(False)
@@ -646,10 +677,11 @@ class PackingWorkbench(W.QMainWindow):
         audit=document.get("paper_diagnostics") or {"mode":"基础模式","checks":["Z0/Z90","边界","AABB","支撑面积"],"note":"没有执行论文完整两阶段算法"}
         self.audit_box.setPlainText(json.dumps(audit,ensure_ascii=False,indent=2))
         self._result_identity();self.apply_filter();self.tabs.setCurrentIndex(0)
+        if any(r['status'] in ('failed','unplaced') for r in self._pallet_outcomes):self.tabs.setCurrentWidget(self.pallet_outcomes_table)
         if not self.running:
             diagnostic=document.get('diagnostic_only',False)
             partial=document.get('completion_status','completed')!='completed'
-            self._set_status('失败垛型诊断' if diagnostic else '已加载部分结果' if partial else '已加载')
+            self._set_status('失败垛型诊断' if diagnostic else '求解结束（部分未通过）' if partial and document.get('computation_finished') else '已加载部分结果' if partial else '已加载')
             summary=document['summary']
             self.progress_bar.setValue(int(100*summary['packed_box_count']/max(1,summary['input_box_count'])) if partial and not diagnostic else 0 if diagnostic else 100)
             self.progress_text.setText('诊断垛型：红色为失败箱，绿色为已验证前缀，灰色为未验证箱。此图不可作为执行方案。' if diagnostic else '已加载部分结果；余箱及原因见失败列表。' if partial else '已加载已有结果，未重新计算。')

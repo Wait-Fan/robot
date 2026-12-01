@@ -121,7 +121,11 @@ class RobotWorkbench(PackingWorkbench):
 
     def _fill_description(self):
         side=self._outside_side()
-        return ('跨层先里后外，外侧 '+side+('（工位自动）' if self.outside_mode=='auto' else '（手动）')) if side else '里外基准待配置工位，或手动指定外侧'
+        if not side:
+            return '里外基准待配置工位，或手动指定外侧'
+        full = hasattr(self,'robot_check') and self.robot_check.isChecked()
+        policy = '底层优先，同层从里到外逐排' if full else '跨层先里后外'
+        return f"{policy}，外侧 {side}" + ('（工位自动）' if self.outside_mode=='auto' else '（手动）')
 
     def _job_options(self):
         if self.mode_combo.currentText()=='2025 可达性':
@@ -151,9 +155,9 @@ class RobotWorkbench(PackingWorkbench):
         audit=(self.document or {}).get('robot_diagnostics')
         if isinstance(audit,dict):
             loaded='2025 可达性'
-            status='开放方向检查通过' if audit.get('passed') else '开放方向检查未通过'
             loaded_directions=audit.get('open_directions') or [audit.get('open_direction')]
             full=audit.get('ik_verified') and audit.get('joint_trajectory_verified')
+            status='已装箱体的轨迹通过验证' if full else '开放方向检查通过' if audit.get('passed') else '开放方向检查未通过'
             model_name=audit.get('robot_name') or audit.get('motion_verification',{}).get('robot_name','EC66')
             self.result_summary.setText(f"结果：2025 {model_name+'离线模型' if full else '几何筛选'}\n允许来向 {'、'.join(str(d) for d in loaded_directions)} · {status}\n"+('IK/操作路径已验证；工具/工位未实机标定。' if full else '机械臂IK/关节轨迹未验证。'))
         else:loaded='论文两阶段' if (self.document or {}).get('paper_diagnostics') else '基础模式' if self.document else '尚无结果'
@@ -176,8 +180,11 @@ class RobotWorkbench(PackingWorkbench):
             policy=audit.get('sequencing_policy',{})
             if policy.get('outside_side')!=self._outside_side():mismatch+=' ｜ 里外基准已改，需重新计算'
             side=policy.get('outside_side')
-            if side and policy.get('name')!='whole_pallet_depth_frontier':mismatch+=' ｜ 旧版同层顺序，需重新计算'
-            order_note=('\n旧结果采用备用顺序' if policy.get('fallback_used') else '\n跨层先里后外，外侧 '+side if side and policy.get('name')=='whole_pallet_depth_frontier' else '\n旧版同层先里后外，外侧 '+side if side else '\n未应用里外优先规则')
+            if policy.get('name')=='layer_rows':
+                order_note='\n底层优先，同层从里到外逐排'+('，外侧 '+side if side else '')
+            else:
+                if side and policy.get('name')!='whole_pallet_depth_frontier':mismatch+=' ｜ 旧版同层顺序，需重新计算'
+                order_note=('\n旧结果采用备用顺序' if policy.get('fallback_used') else '\n跨层先里后外，外侧 '+side if side and policy.get('name')=='whole_pallet_depth_frontier' else '\n旧版同层先里后外，外侧 '+side if side else '\n未应用里外优先规则')
             self.result_summary.setText(self.result_summary.text()+order_note)
         if selected=='2025 可达性':selected+=f'（来向{"、".join(self.approach_directions)}）'
         self.mode_banner.setText(f'2025版 v0.1.0  当前计算：{selected} ｜ 当前结果：{loaded}{mismatch}')
@@ -196,7 +203,7 @@ class RobotWorkbench(PackingWorkbench):
         outside=W.QComboBox();outside.setObjectName('outsideSideSelector')
         for title,value in [('自动：按工位机械臂所在侧','auto'),('外侧 -X 左边：从右向左装','-X'),('外侧 +X 右边：从左向右装','+X'),('外侧 -Y 上边：从下向上装','-Y'),('外侧 +Y 下边：从上向下装','+Y')]:outside.addItem(title,value)
         outside.setCurrentIndex(outside.findData(self.outside_mode));form.addRow('里外基准',outside)
-        form.addRow(label('跨层约束：完整远侧深度区先于近侧区，同时满足下层支撑。两者冲突就淘汰垛型，不放宽成先外后里；深度重叠的跨区大箱优先满足支撑。',wrap=True))
+        form.addRow(label('完整离线检查优先填低层，同层按所选外侧由里到外逐排。箱体还须满足下层支撑及机器人抓放路径检查。',wrap=True))
         layout.addWidget(fill)
         first_result=W.QCheckBox('初步结果优先：已验证托盘封盘，余箱开新盘（可能增加盘数）')
         first_result.setObjectName('initialResultFirst');first_result.setChecked(self.initial_result_first);layout.addWidget(first_result)

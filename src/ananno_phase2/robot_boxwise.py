@@ -26,14 +26,18 @@ class BoxwisePacking(ProgressivePacking):
         self.current=[];self.index=0;self.native_candidates=0;self.position_attempts=0
         self.run_id=uuid.uuid4().hex
 
-    def candidates(self,box):
+    def candidate_priority(self,point,axis):
+        return ((point.x,point.y)[axis],point.z,point.x*point.x+point.y*point.y,point.x,point.y)
+
+    def candidates(self,box,*,constraints=None):
         owner=self.owner;pallet=owner.pallet
+        if constraints is None:
+            constraints=owner.constraints
         canonical=anchor_inside_out(self.current,pallet,owner.approach.outside_side)
         points={Point3D(0,0,0)}
         for p in canonical:
             points.update((Point3D(p.x2,p.point.y,p.point.z),Point3D(p.point.x,p.y2,p.point.z),Point3D(p.point.x,p.point.y,p.z2)))
         axis=0 if owner.approach.outside_side and owner.approach.outside_side.endswith('X') else 1
-        def priority(p):return ((p.x,p.y)[axis],p.z,p.x*p.x+p.y*p.y,p.x,p.y)
         choices=[]
         for orientation in box.orientations():
             available=set(points)
@@ -43,11 +47,11 @@ class BoxwisePacking(ProgressivePacking):
                 if point.x<-EPS or point.y<-EPS or point.z<-EPS:continue
                 p=Placement(box,self.index,point,orientation,len(self.current)+1)
                 if p.x2>pallet.length+EPS or p.y2>pallet.width+EPS or p.z2>pallet.max_height+EPS:continue
-                choices.append((priority(point),orientation.code,p))
+                choices.append((self.candidate_priority(point,axis),orientation.code,p))
         for _,_,p in sorted(choices,key=lambda entry:(entry[0],entry[1])):
             check_cancelled(self.cancelled)
             candidate=anchor_inside_out([p],pallet,owner.approach.outside_side)[0]
-            if owner.constraints.validate(candidate,self.current).feasible:yield candidate
+            if constraints.validate(candidate,self.current).feasible:yield candidate
 
     def commit(self,items,report):
         self._commit_rejection='incomplete_six_operation_commit'

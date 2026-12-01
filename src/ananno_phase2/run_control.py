@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import threading
+import tempfile
 import time
 
 from .packer import PackingCancelled
@@ -37,7 +38,7 @@ class JobMonitor(AbstractContextManager):
         self.last_event='读取输入与初始化';self.processed_boxes=0;self.total_boxes=None
         self._lock=threading.RLock();self._stop=threading.Event();self._thread=None;self._file=None
         self._closed=False;self._active=False;self._last_write=0.;self._heartbeat_error=None
-        self.outcome='completed'
+        self.outcome='completed';self._status_write_delayed=False
 
     def __enter__(self):return self
 
@@ -59,9 +60,37 @@ class JobMonitor(AbstractContextManager):
             'max_seconds':self.max_seconds,'elapsed_seconds':now-self.started,'last_event':self.last_event,
             'processed_boxes':self.processed_boxes,'total_boxes':self.total_boxes,'request':self.request,
             'log_file':self.log_path.name,'error':str(error) if error is not None else None}
-        temporary=self.status_path.with_suffix('.json.tmp')
-        temporary.write_text(json.dumps(payload,ensure_ascii=False,indent=2,default=str),encoding='utf-8')
-        temporary.replace(self.status_path);self._last_write=now
+        # A Windows reader can briefly deny replacement of the status snapshot.
+        # It must not turn an otherwise valid packing computation into a failure.
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',prefix='.run_status_',suffix='.tmp',
+                                         dir=self.directory,delete=False) as handle:
+            temporary=Path(handle.name)
+            json.dump(payload,handle,ensure_ascii=False,indent=2,default=str)
+        try:
+            for delay in (0.,.02,.05,.1):
+                if delay:time.sleep(delay)
+                try:
+                    temporary.replace(self.status_path)
+                    if self._status_write_delayed:
+                        self._status_notice('状态文件更新已恢复。')
+                    self._status_write_delayed=False
+                    return
+                except PermissionError:
+                    continue
+            if not self._status_write_delayed:
+                self._status_notice('状态文件暂时无法替换，计算继续；稍后自动重试，运行详情仍写入 run.log。')
+            self._status_write_delayed=True
+            if status!='running':
+                fallback=temporary.with_name('run_status_pending_'+temporary.stem.lstrip('.')+'.json')
+                temporary.replace(fallback)
+                self._status_notice('状态文件仍被占用，最终状态已另存：'+fallback.name)
+        finally:
+            self._last_write=time.monotonic()
+            temporary.unlink(missing_ok=True)
+
+    def _status_notice(self,message):
+        self._line(message)
+        if self.forward_log:self.forward_log(message)
 
     def log(self,message):
         with self._lock:
@@ -105,7 +134,8 @@ class JobMonitor(AbstractContextManager):
                 status=self.outcome if error is None else 'validation_pending' if isinstance(error,RobotPlanningIncomplete) else 'timed_out' if isinstance(error,PackingTimedOut) else 'cancelled' if isinstance(error,PackingCancelled) else 'failed'
                 message={'completed':'任务完成','partial':'部分结果已输出，仍有未验证余箱','validation_pending':'机器人局部规划未完成，未判定垛型不可行','timed_out':'任务超时，已保留可用部分结果','cancelled':'用户已停止，已保留可用部分结果','failed':'任务失败，本次未完成'}[status]
                 self._line(message+('：'+str(error) if error is not None else ''))
-                self._write_status(status,force=True,error=error);self._file.close()
+                try:self._write_status(status,force=True,error=error)
+                finally:self._file.close()
         if self._thread is not None and self._thread is not threading.current_thread():self._thread.join(timeout=2.)
         return False
 

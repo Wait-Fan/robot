@@ -18,7 +18,8 @@ def verify_pallets(verifier,placements,pallet,approach,*,cancelled=None):
         'path_seconds':v.path_seconds,'acceleration':v.acceleration,'grasp_rotation':v.grasp_rotation,
         'offset':v.tcp_offset,'pallet':[pallet.length,pallet.width,pallet.max_height],
         'sides':approach.open_directions,'policy':approach.direction_policy,'outside':approach.outside_side,
-        'implementation':'local_recovery_original_path_v3'}
+        'prefer_short_motion':bool(getattr(v,'prefer_short_motion',False)),
+        'implementation':'short_motion_cartesian_first_v4'}
     context_hash=hashlib.sha256(json.dumps(context,sort_keys=True,default=lambda x:x.tolist()).encode()).hexdigest()
     groups={}
     for p in sorted(placements,key=lambda p:(p.pallet_index,p.order)):groups.setdefault(p.pallet_index,[]).append(p)

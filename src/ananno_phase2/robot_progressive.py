@@ -202,13 +202,17 @@ class ProgressivePacking:
         finally:verifier.stop_after_first_feasible=old_first
         return self.finish()
 
+    def requires_final_pattern(self,index):
+        return True
+
     def finish(self):
         owner=self.owner;ids={p.box.id for p in self.kept}
         if len(ids)!=len(self.kept) or not ids.issubset({b.id for b in self.boxes}):raise RuntimeError('逐盘箱数守恒失败')
         from .robot_execution_constraints import RobotExecutionConstraintSet
         constraints=RobotExecutionConstraintSet(owner.pallet,owner.config)
         for index in range(len(self.reports)):
-            if not constraints.validate_pallet([p for p in self.kept if p.pallet_index==index]).feasible:
+            if not constraints.validate_pallet([p for p in self.kept if p.pallet_index==index],
+                    require_pattern=self.requires_final_pattern(index)).feasible:
                 raise RuntimeError('已保留托盘最终静态复核未通过')
         unplaced=[UnplacedItem(b,self.reasons.get(b.id,self.stop_reason or '本次未验证完成，未计入已装箱')) for b in self.boxes if b.id not in ids]
         if unplaced and self.status=='completed':self.status='partial'

@@ -47,7 +47,7 @@ def _extrema(coefficients,derivative_order):
 
 
 def smooth_trajectory(path,velocity,acceleration,valid,*,lower,upper,resolution=.035,
-                      shortcut=True,cancelled=None,segment_valid=None,diagnostics=None):
+                      shortcut=True,cancelled=None,segment_valid=None,diagnostics=None,edge_cost=None):
     path=np.asarray(path,dtype=float);velocity=np.asarray(velocity,dtype=float);acceleration=np.asarray(acceleration,dtype=float)
     lower,upper=np.asarray(lower),np.asarray(upper)
     if path.ndim!=2 or len(path)<2 or path.shape[1:]!=velocity.shape or velocity.shape!=acceleration.shape or lower.shape!=velocity.shape or upper.shape!=velocity.shape:
@@ -73,12 +73,16 @@ def smooth_trajectory(path,velocity,acceleration,valid,*,lower,upper,resolution=
     path=path[np.r_[True,np.max(np.abs(np.diff(path,axis=0)),axis=1)>1e-12]]
     if len(path)==1:path=np.vstack([path,path])
     original=path.copy();variants=[]
+    def cheaper(left,right):
+        if edge_cost is None:return True
+        direct=edge_cost([path[left],path[right]]);previous=edge_cost(path[left:right+1])
+        return direct is not None and previous is not None and direct<=previous+1e-9
     if shortcut and len(path)>2:
         reduced=[path[0]];index=0
         while index<len(path)-1:
             check();last=len(path)-1
             candidates=sorted(set([index+1,last]+np.linspace(index+1,last,min(10,last-index),dtype=int).tolist()),reverse=True)
-            target=next((j for j in candidates if edge(path[index],path[j])),None)
+            target=next((j for j in candidates if (j==index+1 or cheaper(index,j)) and edge(path[index],path[j])),None)
             if target is None:
                 fail('collision',stage='shortcut_edge');reduced=None;break
             reduced.append(path[target]);index=target

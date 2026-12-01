@@ -205,7 +205,8 @@ def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_heigh
         if algorithm=="robot2025":
             from .robot_pipeline import annotate_robot_document
             annotate_robot_document(doc,packer)
-            doc.update(completion_status=completion_status,packing_completed=completion_status=='completed' and not result.unplaced)
+            doc.update(completion_status=completion_status,packing_completed=completion_status=='completed' and not result.unplaced,
+                computation_finished=completion_status in ('completed','partial'))
         elif algorithm=="paper":
             from .paper_pipeline import annotate_document
             annotate_document(doc,packer.diagnostics)
@@ -220,6 +221,11 @@ def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_heigh
                          "scope": "solver_setup_and_packing_including_enabled_robot_verification; excludes_input_and_export"}
         staged["json"].write_text(json.dumps(doc,ensure_ascii=False,indent=2),encoding="utf-8")
         write_placements_csv(staged["csv"], result,public_coordinates=True)
+        if algorithm=='robot2025':
+            from .pallet_report import write_pallet_report
+            paths['pallet_report']=paths['json'].with_name(paths['json'].stem+'_pallet_report.csv')
+            staged['pallet_report']=Path(td)/'pallet_report.csv'
+            write_pallet_report(staged['pallet_report'],doc)
         from .native_scene import save_overview
         save_overview(doc, staged["png"], cancelled=export_cancelled)
         check_cancelled(export_cancelled)
