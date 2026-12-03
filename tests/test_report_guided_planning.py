@@ -321,6 +321,24 @@ class ReportGuidedPlanningTests(unittest.TestCase):
             self.assertEqual(doc['summary']['unplaced_box_count'],1)
             self.assertTrue(result['paths']['pallet_report'].exists())
 
+    def test_service_can_skip_layout_draft_and_still_verify_each_box(self):
+        from ananno_phase2.workbench_service import run_packing_job
+        owner=self.owner(lambda items,*a,**k:motion(items))
+        with TemporaryDirectory() as td:
+            root=Path(td)
+            source=root/'boxes.csv'
+            source.write_text('id,length,width,height\n'+''.join(f'{n},1,1,1\n' for n in range(8)),encoding='utf-8')
+            with patch('ananno_phase2.workcell_runtime.create_scene_verifier',
+                       return_value=(owner.robot_verifier,Path('snapshot.json'),'fake')):
+                result=run_packing_job(source,'test',4,2,1,1.,root/'out',algorithm='robot2025',
+                    robot_scene_path=root/'fake.json',paper_config=owner.config,approach_config=owner.approach,
+                    robot_use_layout_draft=False)
+            audit=result['document']['robot_diagnostics']
+            self.assertFalse(audit['use_layout_draft'])
+            self.assertEqual(audit['tiered_search'].get('draft_pallets',0),0)
+            self.assertEqual(result['packed_box_count'],8)
+            self.assertEqual(len(audit['motion_verification']['stages']),48)
+
     def test_nonfinite_input_is_rejected_before_any_screen_or_path(self):
         owner=self.owner(lambda *a,**k:self.fail('invalid input reached planning'))
         with self.assertRaises(ValueError):owner.pack([Box('A',float('inf'),1,1)])

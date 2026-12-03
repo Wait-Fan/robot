@@ -478,7 +478,8 @@ class ReportGuidedPacking(BoxwisePacking):
             if directory is not None:
                 journal=Path(directory)/'verified_boxes.jsonl'
                 if journal.exists():journal.rename(journal.with_name('verified_boxes_previous_'+self.run_id+'.jsonl'))
-            self.say('开题报告流程：先生成整层垛型，按层、里外和沿排坐标排序。逐箱验证，开放 +Z 时优先尝试上方放置。')
+            layout_step=('先生成整层垛型草案' if self.owner.use_layout_draft else '整层垛型草案已关闭，直接逐箱搜索箱位')
+            self.say(f'{layout_step}。按层、里外和沿排坐标排序。逐箱验证，开放 +Z 时优先尝试上方放置。')
             if self.progress:self.progress(0,len(self.boxes))
             draft_index=None
             while True:
@@ -486,7 +487,7 @@ class ReportGuidedPacking(BoxwisePacking):
                 known={p.box.id for p in self.kept};remaining=[b for b in self.boxes if b.id not in known and b.id not in self.reasons]
                 if not remaining:break
                 if self.index>=self.owner.config.max_pallets:self.stop_reason='达到最大托盘数';break
-                if draft_index!=self.index:
+                if self.owner.use_layout_draft and draft_index!=self.index:
                     self.prepare_draft(remaining)
                     draft_index=self.index
                 if self.decide(remaining):continue
@@ -515,16 +516,18 @@ class ReportGuidedPacking(BoxwisePacking):
     def diagnostics(self,has_unplaced):
         result=super().diagnostics(has_unplaced)
         approach=self.owner.approach
+        use_layout_draft=self.owner.use_layout_draft
         result.update(validation_strategy='report_guided_tiered_incremental',tiered_search=dict(self.search_counts),
             report_search_options=self.options,packing_decision_unit='ranked_incremental_candidate',
             open_directions=list(approach.open_directions),direction_selection_policy=approach.direction_policy,
             sequencing_policy={'name':'layer_rows','outside_side':approach.outside_side,
                                'monotonic_layer_row_order':True},
-            draft_strategy='homogeneous_layer_draft_with_motion_feedback',
+            use_layout_draft=use_layout_draft,
+            draft_strategy='homogeneous_layer_draft_with_motion_feedback' if use_layout_draft else 'incremental_ep',
             unconnected_result_pallets=self.unconnected_result_pallets,
             geometry_candidates=self.search_counts['geometry_candidates'],box_candidate_limit=self.options['top_k'],
-            box_position_budget_scope='shared_draft_and_fallback_time',
-            single_choice_recovery_trials=1,
+            box_position_budget_scope='shared_draft_and_fallback_time' if use_layout_draft else 'shared_top_k_per_decision',
+            single_choice_recovery_trials=1 if use_layout_draft else 0,
             layout_priority='base_height_then_inner_to_outer_rows',
             low_fill_repair_threshold=self.REPAIR_FILL_THRESHOLD,low_fill_repair_round_limit=self.MAX_REPAIR_ROUNDS,
             candidate_uncertainty_policy='bounded_failure_defers_equivalent_candidate_until_scene_or_state_changes')

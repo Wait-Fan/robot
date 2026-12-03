@@ -133,7 +133,8 @@ class RobotLayerBuilder(PaperLayerBuilder):
 
 
 class RobotTwoPhasePacker(PaperTwoPhasePacker):
-    def __init__(self,pallet,config=None,approach=None,robot_verifier=None,*,seal_verified_pallets=False,progressive=False,incremental=True):
+    def __init__(self,pallet,config=None,approach=None,robot_verifier=None,*,seal_verified_pallets=False,
+                 progressive=False,incremental=True,use_layout_draft=True):
         super().__init__(pallet,config);self.input_approach=approach or ApproachConfig();self.approach=self.input_approach.calculation_config()
         from .robot_execution_constraints import RobotExecutionConstraintSet
         self.constraints=RobotExecutionConstraintSet(pallet,self.config)
@@ -148,6 +149,7 @@ class RobotTwoPhasePacker(PaperTwoPhasePacker):
         self.seal_verified_pallets=seal_verified_pallets;self._sealed_pallet_indices=set()
         self.progressive=progressive;self.completion_status='completed'
         self.incremental=incremental
+        self.use_layout_draft=use_layout_draft
 
     def _make_layer_builder(self,cancelled=None,log=None):
         return RobotLayerBuilder(self.pallet,self.config,cancelled=cancelled,log=log,approach=self.approach,robot_verifier=self.robot_verifier,owner=self)

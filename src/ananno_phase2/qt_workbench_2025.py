@@ -41,6 +41,7 @@ class RobotWorkbench(PackingWorkbench):
         self.outside_mode='auto'
         self.direction_policy='preplace_optimized'
         self.initial_result_first=True
+        self.use_layout_draft=True
         self.robot_scene_path=None;self.robot_name='未配置机械臂'
         super().__init__(project_dir)
         self.setWindowTitle('Ananno 2025 · PyQt5版 v0.1.0 · 开放方向约束研究实现')
@@ -137,7 +138,8 @@ class RobotWorkbench(PackingWorkbench):
                 if options['approach_config'].outside_side is None:raise ValueError('当前工位无法唯一确定里外基准，请在装箱设置中手动选择外侧后计算。')
                 try:scene_hash=hashlib.sha256(self.robot_scene_path.read_bytes()).hexdigest()
                 except OSError as exc:raise ValueError('工位文件无法读取，请打开工位布局重新应用。') from exc
-                options.update(robot_scene_path=self.robot_scene_path,robot_scene_sha256=scene_hash)
+                options.update(robot_scene_path=self.robot_scene_path,robot_scene_sha256=scene_hash,
+                               robot_use_layout_draft=self.use_layout_draft)
             return options
         return super()._job_options()
 
@@ -146,6 +148,8 @@ class RobotWorkbench(PackingWorkbench):
         if hasattr(self,'method_note') and self.mode_combo.currentText()=='2025 可达性':
             full=hasattr(self,'robot_check') and self.robot_check.isChecked()
             self.method_note.setText(f'2025 {self.robot_name+"完整离线检查" if full else "几何开放侧筛选"}\n允许来向 {"、".join(self.approach_directions)}\n'+('将检查IK、携箱碰撞和完整抓放路径；实机未验证。' if full else '未启用机械臂IK和关节轨迹验证。'))
+            if full:
+                self.method_note.setText(self.method_note.text()+'\n整层垛型草案'+('已开启' if self.use_layout_draft else '已关闭，直接逐箱选位'))
             self.method_note.setText(self.method_note.text()+'\n'+self._fill_description()+'\n短抬升 → 避障搬运 → 预放置 → 下降/斜下降\n比较完整可行候选的预计运动时间')
         if hasattr(self,'robot_check'):self.robot_check.setEnabled(self.robot_scene_path is not None and self.mode_combo.currentText()=='2025 可达性' and not self.running)
 
@@ -186,6 +190,13 @@ class RobotWorkbench(PackingWorkbench):
                 if side and policy.get('name')!='whole_pallet_depth_frontier':mismatch+=' ｜ 旧版同层顺序，需重新计算'
                 order_note=('\n旧结果采用备用顺序' if policy.get('fallback_used') else '\n跨层先里后外，外侧 '+side if side and policy.get('name')=='whole_pallet_depth_frontier' else '\n旧版同层先里后外，外侧 '+side if side else '\n未应用里外优先规则')
             self.result_summary.setText(self.result_summary.text()+order_note)
+            draft_used=audit.get('use_layout_draft')
+            if draft_used is None and audit.get('draft_strategy')=='homogeneous_layer_draft_with_motion_feedback':
+                draft_used=True
+            if isinstance(draft_used,bool):
+                self.result_summary.setText(self.result_summary.text()+'\n整层垛型草案'+('已开启' if draft_used else '已关闭'))
+                if self.robot_check.isChecked() and draft_used!=self.use_layout_draft:
+                    mismatch+=' ｜ 垛型草案设置已改，需重新计算'
         if selected=='2025 可达性':selected+=f'（来向{"、".join(self.approach_directions)}）'
         self.mode_banner.setText(f'2025版 v0.1.0  当前计算：{selected} ｜ 当前结果：{loaded}{mismatch}')
 
@@ -205,6 +216,10 @@ class RobotWorkbench(PackingWorkbench):
         outside.setCurrentIndex(outside.findData(self.outside_mode));form.addRow('里外基准',outside)
         form.addRow(label('完整离线检查优先填低层，同层按所选外侧由里到外逐排。箱体还须满足下层支撑及机器人抓放路径检查。',wrap=True))
         layout.addWidget(fill)
+        layout_draft=W.QCheckBox('先生成整层垛型草案')
+        layout_draft.setObjectName('useLayoutDraft');layout_draft.setChecked(self.use_layout_draft)
+        layout_draft.setToolTip('用于机器人完整校验。关闭后直接逐箱选位，放置前仍验证机械臂路径。')
+        layout.addWidget(layout_draft)
         first_result=W.QCheckBox('初步结果优先：已验证托盘封盘，余箱开新盘（可能增加盘数）')
         first_result.setObjectName('initialResultFirst');first_result.setChecked(self.initial_result_first);layout.addWidget(first_result)
         layout.addWidget(button('托盘尺寸、算法参数与输出目录…',lambda:super(RobotWorkbench,self).show_settings()))
@@ -218,6 +233,7 @@ class RobotWorkbench(PackingWorkbench):
         if dialog.exec_()==W.QDialog.Accepted:
             self.outside_mode=outside.currentData()
             self.initial_result_first=first_result.isChecked()
+            self.use_layout_draft=layout_draft.isChecked()
             self.approach_directions=tuple(d for d,b in boxes.items() if b.isChecked());self._mode_changed()
             self._log('装箱顺序：'+self._fill_description())
             self._log('允许的开放方向设置为 '+'、'.join(self.approach_directions))

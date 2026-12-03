@@ -132,7 +132,8 @@ def _publish_outputs(staged, paths, cancelled):
 def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_height,
                     support_ratio, output_dir, *, progress=None, cancelled=None, log=None,
                     algorithm="basic",paper_config=None,approach_config=None,robot_scene_path=None,
-                    robot_scene_sha256=None,max_seconds=3600.,robot_seal_verified_pallets=False) -> dict:
+                    robot_scene_sha256=None,max_seconds=3600.,robot_seal_verified_pallets=False,
+                    robot_use_layout_draft=True) -> dict:
     started = time.perf_counter()
     check_cancelled(cancelled)
     dims = [finite_number(v, "托盘尺寸", positive=True) for v in
@@ -171,7 +172,9 @@ def run_packing_job(dataset, order_id, pallet_length, pallet_width, pallet_heigh
             verifier,scene_snapshot,scene_digest=create_scene_verifier(Path(__file__).resolve().parents[2],
                 robot_scene_path,Pallet(*dims),output_dir,robot_scene_sha256)
             if log:log('已启用当前工位的'+verifier.config.get('robot_name','EC66')+'完整离线检查：IK、机器人/夹具/携箱碰撞、抓取放置与撤离路径。')
-        packer=RobotTwoPhasePacker(pallet,paper_config,approach_config,robot_verifier=verifier,seal_verified_pallets=robot_seal_verified_pallets,progressive=verifier is not None)
+        packer=RobotTwoPhasePacker(pallet,paper_config,approach_config,robot_verifier=verifier,
+            seal_verified_pallets=robot_seal_verified_pallets,progressive=verifier is not None,
+            use_layout_draft=robot_use_layout_draft)
         try:result=packer.pack(boxes,progress=progress,cancelled=cancelled,log=log)
         except InterruptedError:
             check_cancelled(cancelled);raise
